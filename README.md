@@ -28,6 +28,7 @@ No se toca `jian-skia` ni los 15 crates que dependen de Skia: el backend nuevo s
 ## Documentos
 
 - [`docs/PLAN.md`](docs/PLAN.md) — plan v2 por fases, riesgos, sondas pendientes.
+- [`docs/sonda-1-compila.md`](docs/sonda-1-compila.md) — **sonda 1 superada**: `op-pen-loader` y `op-editor-ui` compilan en Haiku sin Skia (verificado con recompilación limpia).
 - [`docs/revision-antigravity.md`](docs/revision-antigravity.md) — revisión cruzada del plan v1, con la verificación independiente de cada objeción.
 - [`docs/viabilidad-medida.md`](docs/viabilidad-medida.md) — errores literales de compilación y anatomía del upstream.
 - [`docs/opcion-tiny-skia-openxtalk.md`](docs/opcion-tiny-skia-openxtalk.md) — tiny-skia como opción de pared para el GUI de OpenXTalk-Beyond.

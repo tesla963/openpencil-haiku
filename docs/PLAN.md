@@ -86,7 +86,7 @@ Solo si la Fase 4 quedó sólida; la edición se construye sobre `op-editor-core
 
 ## 4. Sondas pendientes (≤ 1 día cada una, antes de comprometer una fase)
 
-1. `cargo check` de `op-pen-loader --no-default-features` + `op-editor-ui` en Haiku: ¿`accesskit 0.24`, `taffy` o `resvg` tienen `cfg` que excluyan Haiku?
+1. ✅ **HECHA** (`docs/sonda-1-compila.md`): `op-pen-loader --no-default-features` y `op-editor-ui` **compilan en Haiku** (1m 02s y 52,83s, exit 0) y el primero **no arrastra `skia-safe`**. Se necesita inicializar `vendor/jian`, `vendor/agent` y `vendor/casement`, porque Cargo resuelve todo el workspace antes de filtrar con `-p`.
 2. Superficie exacta del trait `RenderBackend`/`Painter` (hay que clonar el submódulo `vendor/jian` para contarlo).
 3. `swash` + `fontdb` en Haiku (calidad de texto con hinting).
 4. `rustls`/`ring`/`aws-lc-rs` en Haiku — solo si hace falta red.

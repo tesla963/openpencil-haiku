@@ -1,147 +1,101 @@
-# Plan para compilar OpenPencil en Haiku
+# Plan para correr OpenPencil en Haiku — versión 2
 
-**Autor:** Lisa (Hermes) para el responsable Matsufuji
-**Fecha:** 2026-12-06
-**Estado:** propuesta para revisión cruzada por Antigravity
-**Base:** mediciones hechas en el propio Haiku (un portátil x86_64, R1/beta6 `hrev59866+101`, x86_64), no estimaciones.
+**Autora:** Lisa (Hermes Agent)
+**Fecha:** 2026-12-06 · **v2**, tras la revisión cruzada de Antigravity (`docs/revision-antigravity.md`)
+**Base:** mediciones hechas dentro de Haiku R1/beta6 `hrev59866+101` x86_64 con `rustc 1.94.1`.
 
 ---
 
-## 0. Resumen para decidir en 30 segundos
+## 0. Qué cambió respecto a la versión 1
 
-OpenPencil no se puede compilar hoy en Haiku. No falla una cosa: fallan **tres**, y en cadena.
+La v1 tenía tres errores materiales. Los tres se verificaron contra el árbol real y contra el sistema:
 
-| Muro | Qué es | Estado medido | Salida |
+| # | Lo que decía la v1 | Lo que es | Cómo se comprobó |
 |---|---|---|---|
-| **1. Skia** | rasterizador C++ (formas, texto, imágenes) | `KeyError: 'haiku'` en `skia/bin/fetch-gn`; se detiene antes de compilar C++ | **tiny-skia** (port puro Rust) — probado: 1,72 ms/frame |
-| **2. Ventana** | `winit`/`casement` (fork propio de winit) | `wayland-backend` no compila; winit no tiene backend Haiku | crate `haiku` compila pero **sin `BWindow`/`BView`**; hay que usar `haiku-sys` o FFI propio |
-| **3. GPU** | Metal / D3D / GL | no hay Metal ni D3D; sin ICD de Vulkan, solo GL por software (llvmpipe) | rasterizado en CPU con tiny-skia (*software rendering*) |
+| 1 | La Ruta C (`op-host-web-server`) «no toca render» | **Falso**: `op-host-services` enlaza `skia-safe 0.97.0` **incondicionalmente** (`binary-cache`, `textlayout`, `pdf`) y también `jian-skia`; `op-host-web-server` depende de él. Es «GL-free», no «Skia-free» | `crates/op-host-services/Cargo.toml` y `crates/op-host-web-server/Cargo.toml` |
+| 2 | El puente de ventana podía ser `haiku-sys` o un `.c` con `gcc` | **Falso**: `haiku-sys 0.2.0` son 566 líneas del **Kernel Kit** (areas, ports, threads, attributes, images) con **0** menciones a `Window`/`View`/`Bitmap`. Y `BWindow`/`BView` son **clases C++**: un `.c` no puede incluirlas | tarball del crate + cabeceras de `/boot/system/develop/headers/interface` |
+| 3 | El visor había que escribirlo desde cero | **Desperdicio**: el upstream ya trae el desacople — `op-pen-loader` con `default-features = false` (apaga `skia-measure`) y `op-editor-ui` con el trait `RenderBackend`/`Painter` | `Cargo.toml` de ambos crates |
 
-Lo que **sí** funciona ya: `rustc`/`cargo` 1.94.1 nativo, `serde_json`, `tokio`, `tiny-skia`, `fontdue`, `rustybuzz`, `haiku` 0.2.0.
-
-**La conclusión incómoda:** el editor completo es un proyecto de meses. Un **visor/exportador `.op`** —leer el documento y pintarlo, sin edición ni agentes— es un proyecto de semanas y usa exactamente las mismas piezas ya probadas. Empieza por el visor; el editor se decide después de tener el visor funcionando.
+Y una omisión grave de la v1: **SDL2 ya está instalado** en el Haiku de pruebas, con cabeceras. Es el atajo para el muro de la ventana.
 
 ---
 
-## 1. Línea base medida (Fase 0, ya hecha)
+## 1. Arquitectura objetivo
 
-Equipo: ThinkPad un portátil x86_64, Haiku R1/beta6 `hrev59866+101`, x86_64, acceso `ssh -i <clave-ssh> -p 2225`.
+```
+.op  →  op-pen-loader (--no-default-features: sin Skia)
+          ↓
+      op-editor-ui  (widgets + RenderBackend/Painter + MeasureBackend)   [intacto]
+          ↓
+   op-backend-tiny-skia   (nuevo: 1–2 mil líneas)
+          ↓ Pixmap RGBA
+      SDL2  (ventana, presentación, eventos)   [FFI directo, sin crate sdl2]
+```
 
-| Prueba | Resultado real |
+Principios:
+
+1. **No se toca `jian-skia`** ni los 15 crates que nombran `skia`. El backend nuevo se enchufa al trait existente: macOS/Windows/Linux siguen igual y el upstream se puede actualizar sin conflictos.
+2. **La ventana es SDL2, no `BWindow`.** Evita escribir el puente C++ con `LockLooper()`/`UnlockLooper()` y el hilo de `BApplication`. Un micro-wrapper C++ con `-lbe` queda como recurso puntual (`BFilePanel`, portapapeles de imágenes).
+3. **Rasterizado en CPU con repintado bajo demanda** (*dirty flag*), no un bucle a 60 FPS en reposo.
+4. **Lo que no se pueda igualar se degrada y se avisa**: nunca fallar el render por un efecto ausente.
+
+## 2. Lo medido hasta ahora (todo reproducible)
+
+| Prueba | Resultado |
 |---|---|
-| `cargo new` + `cargo run` | `Hello, world!` |
-| `serde_json` (registro crates.io) | compila |
-| `tokio 1.54.1` + `mio 1.2.5` (`features full`) | compila en 15,74 s |
-| `winit` | **falla**: `could not compile wayland-backend`, `dispatch_all_clients not found` |
-| `skia-safe` | **falla**: `KeyError: 'haiku'` en `skia/bin/fetch-gn` línea 22 |
-| `tiny-skia 0.11.4` | **compila sin parches**; 1280×720 con 600 formas + 2 paths: **1,72 ms** de mediana (~581 FPS) |
-| `fontdue 0.9` | 31 glifos (ñ á é ü ¿) en **0,12 ms** |
-| `rustybuzz 0.20` | shaping latino + árabe, 21 glifos en **0,26 ms** |
-| crate `haiku 0.2.0` | **compila en 2,8 s**; expone `Application`, `Looper`, `Message`, `Messenger`, `Roster`; **no** `BWindow`/`BView` |
-| `haiku-sys 0.2.0` | compila (bindings al C-API) |
+| Rust puro, `serde_json`, `tokio 1.54` | ✅ compilan |
+| `winit` | ❌ `wayland-backend` no compila |
+| `skia-safe` | ❌ `KeyError: 'haiku'` en `skia/bin/fetch-gn` |
+| `tiny-skia 0.11.4`, 1280×720, 600 formas + 2 paths | ✅ **1,72 ms** de mediana (~581 FPS) |
+| `fontdue` + `rustybuzz` | ✅ 31 glifos en 0,12 ms; shaping en 0,26 ms |
+| **SDL2 + tiny-skia por FFI directo** (`-lSDL2-2.0`, sin crate `sdl2`) | ✅ ventana 1280×720, driver `dummy`; **presentación 0,37 ms** de mediana → ~2,1 ms por frame completo |
+| `haiku 0.2.0` / `haiku-sys 0.2.0` | ⚠️ compilan; sin `BWindow`/`BView` |
+| `cairocffi` (Python, para prototipos) | ✅ cairo 1.18.6, dibuja y guarda PNG |
 
-Cadena del sistema: gcc 15.3.0, make, cmake, ninja, git, python3 3.14.7, binutils, Mesa/libGL, SDL2, cairo 1.18.6 instalado.
-Falta: **clang/clang++**, binario **pkg-config**, Skia, ICD de Vulkan.
+## 3. Fases
 
----
+### Fase 1 — Esqueleto que enciende (1 semana)
+Ventana SDL2 + `TinySkiaBackend` con el trait implementado a medias y contando llamadas.
+- **Criterio:** ventana que pinta 5.000 formas, responde a resize y a cierre, ≥30 FPS, sin fugas.
 
-## 2. Anatomía del upstream (lo que hay que tocar)
+### Fase 2 — Carga del documento (3–5 días)
+`op-pen-loader --no-default-features` sobre un `.op` real; contar nodos y ver qué features exige el formato.
+- **Criterio:** el documento se parsea sin pérdida y `cargo tree` no muestra `skia-safe`.
 
-OpenPencil 0.8.6, Rust 1.94 (`rust-version`), edition 2021 → **el compilador del un portátil x86_64 sirve tal cual**.
+### Fase 3 — Fidelidad de dibujo (2–4 semanas)
+Primitivas, gradientes, clips, opacidad e imágenes; **texto** con `rustybuzz` + `swash` + `fontdb` leyendo `/boot/system/data/fonts` y caché de glifos.
+- **Criterio:** comparación contra captura de la versión macOS; lo que difiera queda listado y aceptado.
 
-| Pieza | Dato |
-|---|---|
-| Crates en el workspace | 55 |
-| Crates que nombran `skia` en su `Cargo.toml` | **15** |
-| `vendor/jian` → `jian-skia` | 43 archivos, 28 `.rs`, ~5.800 líneas (sin tests) |
-| Backends de `jian-skia` | `metal` (macOS), `d3d` (Windows), `gl` (Linux vía `khronos-egl`) — **ninguno para Haiku** |
-| Ventana | `vendor/casement`, fork de `winit` (rama `op-file-open`) |
-| Rutas con «haiku» en openpencil/jian/casement | **0** de 7.460 / 895 / 287 |
-| Crates que producen binarios | `op-host-desktop` (app), `op-cli` (`op`), `op-host-web-server` (headless «GL-free»), `op-mcp` |
+### Fase 4 — Interacción (1 semana)
+`SDL_Event` → `PointerEvent`/`WheelEvent`/`KeyEvent`/`Modifiers`; `SDL_TEXTINPUT` para ñ/á/ü; `SDL_GetClipboardText`; `SDL_DROPFILE` para soltar un `.op`.
+- **Criterio:** navegar, acercar y desplazarse con ratón y teclado, y escribir acentos.
 
----
+### Fase 5 — Producto (1 semana)
+Empaquetado `.hpkg`, icono, asociación de `.op`, exportación PNG/SVG.
+- **Criterio:** doble clic en un `.op` lo abre.
 
-## 3. Tres rutas posibles
+### Fase 6 — Decisión sobre edición
+Solo si la Fase 4 quedó sólida; la edición se construye sobre `op-editor-core`, que ya existe. No es otro proyecto.
 
-### Ruta A — Visor/exportador `.op` nativo (recomendada para empezar)
-Leer `.op` (JSON) y pintarlo con tiny-skia en una `BWindow`, sin edición, sin agentes, sin MCP.
-- **Toca:** `op-pen-loader` (parseo) + un binario nuevo de ~2.000 líneas + FFI de ventana.
-- **No toca:** jian, casement, los 15 crates con Skia.
-- **Riesgo:** bajo. Si el visor sale, se gana el 60% del valor («ver mis diseños en Haiku»).
-- **Duración estimada:** 3–6 semanas de trabajo efectivo.
+## 4. Sondas pendientes (≤ 1 día cada una, antes de comprometer una fase)
 
-### Ruta B — Editor nativo completo
-Reemplazar Skia por tiny-skia en `jian-skia` y escribir backend de ventana y de input.
-- **Toca:** los 15 crates, ~5.800 líneas de adaptador, más input/IME/clipboard/drag&drop.
-- **Riesgo:** alto (pierde funciones que Skia da gratis: filtros, blend avanzados, codecs).
-- **Duración estimada:** 4–8 meses de una persona, y mantenimiento de un fork permanente.
+1. `cargo check` de `op-pen-loader --no-default-features` + `op-editor-ui` en Haiku: ¿`accesskit 0.24`, `taffy` o `resvg` tienen `cfg` que excluyan Haiku?
+2. Superficie exacta del trait `RenderBackend`/`Painter` (hay que clonar el submódulo `vendor/jian` para contarlo).
+3. `swash` + `fontdb` en Haiku (calidad de texto con hinting).
+4. `rustls`/`ring`/`aws-lc-rs` en Haiku — solo si hace falta red.
+5. Rendimiento *end-to-end* con un `.op` real y texto mezclado, no solo la sonda sintética.
 
-### Ruta C — Servidor web headless + navegador
-Compilar `op-host-web-server` (dice ser «GL-free») y usar el bundle wasm en un navegador.
-- **A favor:** no toca render ni ventanas.
-- **En contra:** hay que verificar que sus dependencias (hyper/axum, TLS) compilen en Haiku; y en Haiku el navegador es WebPositive (WebKit), donde WASM + CanvasKit es dudoso. Brave no existe para Haiku.
-- **Duración estimada:** 1–2 semanas de sondeo, resultado incierto.
+## 5. Riesgos
 
-**Orden propuesto:** A (valor real) → C en paralelo como sondeo barato → B solo si A demuestra que el render y la ventana aguantan.
-
----
-
-## 4. Fases del proyecto (Ruta A primero)
-
-### Fase 1 — Puente de ventana (la que decide todo)
-Objetivo: una `BWindow` que muestre un `BBitmap` con píxeles generados por tiny-skia, a ≥30 FPS.
-- 1.1 Probar `haiku-sys 0.2.0`: ¿expone `BWindow`, `BView`, `BBitmap`, `BMessage`? ¿Se puede crear un `BBitmap` sobre memoria propia (`B_BITMAP_ACCEPT_NON_CONTIGUOUS` / `SetBits`)?
-- 1.2 Si no alcanza: escribir un wrapper C de ~300 líneas (`haiku_bridge.c`) compilado con gcc y enlazado desde Rust (`build.rs` + `cc` crate). Los headers están en `/boot/system/develop/headers/interface`.
-- 1.3 Entregable: `visor-haiku` que abre ventana, pinta el pixmap, responde a resize y a `B_QUIT_REQUESTED`. Medir FPS real.
-- **Criterio de aceptación:** ventana 1280×720 con 5.000 formas, ≥30 FPS sostenidos, sin fugas al cerrar.
-
-### Fase 2 — Carga del documento `.op`
-- 2.1 Aislar el parseo de `.op` (PenDocument) de las dependencias gráficas.
-- 2.2 Entregable: `op-inspect` que imprime la estructura (nodos, estilos, jerarquía) sin dibujar.
-- **Criterio:** un `.op` real de OpenPencil se parsea sin pérdida (comparar conteo de nodos).
-
-### Fase 3 — Render del documento
-- 3.1 Mapear cada primitiva del formato a tiny-skia: rect, elipse, path, gradientes, stroke, opacidad, clip, imágenes.
-- 3.2 Texto: `rustybuzz` (shaping) + `fontdue` (rasterizado) + caché de glifos. Ojo: sin hinting/subpixel como Skia; decidir política.
-- 3.3 Degradaciones explícitas para lo que tiny-skia no tiene (desenfoques, filtros, blend exóticos): dibujar sin el efecto y avisar, nunca fallar.
-- **Criterio:** un documento de referencia se ve «igual a ojo» contra la captura de la versión macOS; medir diferencia por píxel donde se pueda.
-
-### Fase 4 — Empaquetado y uso
-- 4.1 `.hpkg` con `hpkg`/`haikuporter` (o script propio de empaquetado).
-- 4.2 Icono, `rdef`, asociación de archivos `.op`.
-- **Criterio:** doble clic en un `.op` abre el visor.
-
-### Fase 5 — Decisión sobre el editor
-Con el visor funcionando y números en mano, decidir si se acomete Ruta B (edición) o se queda como visor + exportador (PNG/SVG/PDF) que es útil por sí solo.
-
----
-
-## 5. Decisiones abiertas (para Antigravity)
-
-1. **¿Backend nuevo `jian-haiku` o reemplazo de Skia en `jian-skia`?** Mi propuesta: backend nuevo detrás del trait `RenderBackend` que `op-editor-ui` ya define, para no romper macOS/Windows/Linux.
-2. **¿`haiku-sys`, wrapper C propio, o los dos?** El wrapper C tiene menos riesgo de bloqueo por un crate de 4.000 descargas.
-3. **Filtros y desenfoques:** ¿implementar en CPU (costoso) o degradar explícitamente?
-4. **Ruta C:** ¿qué dependencias de `op-host-web-server` pueden impedir la compilación en Haiku (TLS, `ring`, `aws-lc`)? ¿Vale una sonda?
-5. **¿Se justifica el editor completo** o el producto Haiku es visor + exportador?
-6. **GPU:** ¿hay alguna vía real de aceleración en Haiku (Vulkan por software como lavapipe dentro de Haiku, GL por llvmpipe) que cambie el cálculo de FPS?
-
----
-
-## 6. Riesgos y mitigaciones
-
-| Riesgo | Probabilidad | Mitigación |
+| Riesgo | Prob. | Mitigación |
 |---|---|---|
-| `BWindow` desde Rust es más caro de lo previsto | media | wrapper C de por medio; el C siempre compila con gcc 15.3 |
-| tiny-skia no alcanza 30 FPS con documentos grandes | media | medir con 10.000 nodos antes de prometer; si falla, `BView` + `DrawBitmap` por regiones |
-| Texto de calidad insuficiente (sin hinting) | media | probar `swash` (usa hinting y subpixel) antes de escribir el render de texto |
-| El upstream cambia y rompe el adaptador | alta | rama propia, sin tocar `main`, con `git rebase` periódico; documentar el punto de enganche |
-| Faltan `clang` y `pkg-config` y algún `build.rs` los exige | media | `pkgman install clang pkgconfig` (verificar nombres exactos en el depósito) |
+| El trait `RenderBackend` es más grande de lo estimado | media | Fase 1 con stub que cuente llamadas antes de implementar |
+| Texto sin la calidad de Skia | media | `swash` antes de escribir el motor de texto; criterio de aceptación acordado |
+| `op-editor-ui` no compila por dependencias exóticas | media | la sonda 1 lo responde antes de empezar |
+| El upstream cambia | alta | solo se añade un crate y se consume API pública; `rebase` periódico |
 
----
+## 6. Fuera de alcance
 
-## 7. Lo que NO se va a hacer en este proyecto
-
-- Portar Blender, OpenXTalk u otro proyecto dentro de este árbol.
-- Tocar `main` de ningún fork ajeno, ni abrir PRs al upstream sin autorización de el responsable.
-- Prometer fechas: los rangos son de trabajo efectivo, no de calendario.
-- Instalar nada en el Haiku sin que quede escrito en el informe qué se instaló y por qué.
+- Portar Blender u OpenXTalk dentro de este árbol.
+- Tocar `main` de repos ajenos o abrir PRs al upstream sin autorización.
+- Prometer fechas de calendario: los rangos son de trabajo efectivo.

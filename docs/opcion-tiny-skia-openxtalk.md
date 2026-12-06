@@ -17,6 +17,12 @@ la vía principal, y solo se activa si el camino actual se bloquea. Su utilidad 
 | Rinde 1280×720 con 600 formas en **1,72 ms** (mediana, ~581 FPS) | sonda propia, 60 frames |
 | Texto con acentos: `fontdue` 31 glifos en **0,12 ms**; shaping `rustybuzz` 21 glifos en **0,26 ms** | sonda propia, PNG verificado |
 | OpenXTalk-Beyond **ya compila Skia** en Haiku para el motor server | `libskia.a` 264.795.020 B y `server-community` 224.073.472 B, con la prueba `<?lc put 6*7 ?>` → `42` |
+| …pero es **Skia m57** (`SK_MILESTONE 57` en `thirdparty/libskia/include/core/SkMilestone.h`), ~2017 | no es la **m148** que exige `skia-safe 0.97` (`skia = "m148-0.95.2"` en su `Cargo.toml`) |
+
+**Consecuencia importante:** esa `libskia.a` **no se puede reutilizar** para OpenPencil. No es solo la versión
+(91 hitos de diferencia): los bindings de `skia-safe` se generan con `bindgen` contra las cabeceras de
+m148 y el ABI no coincide. Lo que sí aporta OpenXTalk es un **precedente y sus parches** para compilar
+Skia en Haiku (gyp, `SkPreConfig.h`, `SkSmallAllocator.h`), no la librería.
 
 ## Por qué no es la vía principal
 

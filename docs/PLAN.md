@@ -39,6 +39,13 @@ Principios:
 3. **Rasterizado en CPU con repintado bajo demanda** (*dirty flag*), no un bucle a 60 FPS en reposo.
 4. **Lo que no se pueda igualar se degrada y se avisa**: nunca fallar el render por un efecto ausente.
 
+### Ruta descartada: reutilizar el Skia de OpenXTalk-Beyond
+
+Tentadora, porque ese proyecto ya produce una `libskia.a` en Haiku. Pero es **Skia m57** (2017) y
+`skia-safe 0.97` exige **m148**: 91 hitos de diferencia y bindings generados contra otras cabeceras.
+La librería no se puede reutilizar; de OpenXTalk se aprovechan sus **parches y su receta de compilación**
+(`thirdparty/libskia`, `SkPreConfig.h`, `SkSmallAllocator.h`), no el binario.
+
 ## 2. Lo medido hasta ahora (todo reproducible)
 
 | Prueba | Resultado |
